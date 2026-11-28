@@ -6,7 +6,7 @@ import ccxt
 import pandas as pd
 
 
-def build_exchange(timeout_ms: int = 30000) -> ccxt.binanceusdm:
+def build_exchange(exchange_id: str = "okx", timeout_ms: int = 30000) -> ccxt.Exchange:
     proxy_url = (
         os.getenv("BINANCE_PROXY")
         or os.getenv("HTTPS_PROXY")
@@ -16,17 +16,17 @@ def build_exchange(timeout_ms: int = 30000) -> ccxt.binanceusdm:
     config: dict = {
         "enableRateLimit": True,
         "timeout": timeout_ms,
+        "options": {"defaultType": "swap"},
     }
     if proxy_url:
         if proxy_url.startswith("socks"):
             config["socksProxy"] = proxy_url
         else:
-            config["proxies"] = {
-                "http": proxy_url,
-                "https": proxy_url,
-            }
+            config["proxies"] = {"http": proxy_url, "https": proxy_url}
             config["httpsProxy"] = proxy_url
-    return ccxt.binanceusdm(config)
+
+    exchange_cls = getattr(ccxt, exchange_id)
+    return exchange_cls(config)
 
 
 def fetch_symbol_since(
@@ -59,7 +59,7 @@ def fetch_symbol_since(
                 )
                 fmap = fdf.groupby("date")["fundingRate"].sum().to_dict()
     except Exception as exc:
-        print(f"[warn] Funding rate fetch failed for {raw_sym}: {exc}")
+        print(f"[warn] Funding rate fetch skipped for {raw_sym}: {exc}")
 
     df["daily_funding_sum"] = df["date"].map(fmap).fillna(0.0)
     return df[
@@ -69,6 +69,7 @@ def fetch_symbol_since(
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--exchange", default="okx", help="ccxt exchange id (e.g., okx, bybit, binanceusdm)")
     ap.add_argument("--panel", default="data/binance_panel_730d_6sym.csv")
     ap.add_argument(
         "--symbols",
@@ -81,7 +82,7 @@ def main() -> None:
     old_df = pd.read_csv(args.panel)
     old_df["date"] = pd.to_datetime(old_df["date"])
 
-    ex = build_exchange(timeout_ms=args.timeout_ms)
+    ex = build_exchange(exchange_id=args.exchange, timeout_ms=args.timeout_ms)
     try:
         ex.load_markets()
     except Exception as exc:
@@ -111,8 +112,7 @@ def main() -> None:
 
     if not new_parts:
         raise RuntimeError(
-            f"All {len(syms)} symbol fetches failed (errors={errors}). "
-            "Check BINANCE_PROXY/HTTPS_PROXY or fapi.binance.com access."
+            f"All {len(syms)} symbol fetches failed on {args.exchange} (errors={errors})."
         )
 
     upd = (
@@ -123,7 +123,10 @@ def main() -> None:
     )
     upd.to_csv(args.panel, index=False)
     latest_dt = upd["date"].max().date()
-    print(f"Updated {args.panel}: {len(upd)} total rows | max_date={latest_dt} | errors={errors}")
+    print(
+        f"Updated {args.panel} via {args.exchange}: "
+        f"{len(upd)} total rows | max_date={latest_dt} | errors={errors}"
+    )
 
 
 if __name__ == "__main__":
